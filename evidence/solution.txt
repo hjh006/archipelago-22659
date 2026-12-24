@@ -1,0 +1,11 @@
+test_endpoint_modes_and_empty (test_candidate.CandidateTests.test_endpoint_modes_and_empty) ... ok
+test_migration_ties_and_gaps (test_candidate.CandidateTests.test_migration_ties_and_gaps) ... ok
+test_moving_id_and_rejected_update (test_candidate.CandidateTests.test_moving_id_and_rejected_update) ... ok
+test_nested_nonlocal_and_sparse_io (test_candidate.CandidateTests.test_nested_nonlocal_and_sparse_io) ... ok
+test_split_merge_no_read_gap (test_candidate.CandidateTests.test_split_merge_no_read_gap) ... ok
+test_read (test_smoke.SmokeTest.test_read) ... ok
+
+----------------------------------------------------------------------
+Ran 6 tests in 0.003s
+
+OK

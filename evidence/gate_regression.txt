@@ -1,0 +1,6 @@
+inherited interface score 100 exit 0 reasons [] mutations 4
+pass only score 60 exit 1 reasons ['test suite failed or empty', 'score below 85'] mutations 0
+blank design score 95 exit 1 reasons ['empty design'] mutations 4
+real empty-table assertion, automated checks only score 85 exit 0 reasons [] mutations 0
+Manual coverage review still required for the one-assertion probe.
+grader regressions OK

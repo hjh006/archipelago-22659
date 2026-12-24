@@ -1,0 +1,9 @@
+solution two captured paired runs: 7 rounds per participant, 196 reads and 5 updates each: OK
+trial two captured paired runs: 7 rounds per participant, 196 reads and 5 updates each: OK
+drop_enclosing first failed case closed-open-and-empty step 5
+stale_after_write first failed case identical-geometry step 5
+lose_latest first failed case closed-open-and-empty step 7
+starter supplemental seeds 88000..88127 26368 actions OK
+solution supplemental seeds 88000..88127 26368 actions OK
+trial supplemental seeds 88000..88127 26368 actions OK
+audit OK

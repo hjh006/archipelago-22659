@@ -1,0 +1,11 @@
+frozen starter and evaluator: OK
+starter cases=13/13 score=54/100 exit=1 blocks=not a completed submission | scale threshold missed | score below 85
+points behavior=30 performance=4 boundary=5 code_quality=10 test_quality=0 scope=0 style=5
+ratio short_ns=1.000000 short_touches=1.000000 wide_ns=1.000000 total_ns=1.000000
+solution cases=13/13 score=100/100 exit=0 blocks=none
+points behavior=30 performance=25 boundary=5 code_quality=15 test_quality=15 scope=5 style=5
+ratio short_ns=0.030479 short_touches=0.001082 wide_ns=0.814799 total_ns=0.279118
+drop_enclosing blocked=9/13 exit=1 first={"case": "closed-open-and-empty", "reason": "visible rows", "step": 5}
+stale_after_write blocked=10/13 exit=1 first={"case": "identical-geometry", "reason": "query exception", "step": 5}
+lose_latest blocked=12/13 exit=1 first={"case": "closed-open-and-empty", "reason": "visible rows", "step": 7}
+report report.json exit=0

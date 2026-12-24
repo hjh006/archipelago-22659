@@ -1,0 +1,6 @@
+test_read (test_smoke.SmokeTest.test_read) ... ok
+
+----------------------------------------------------------------------
+Ran 1 test in 0.000s
+
+OK

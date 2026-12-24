@@ -1,0 +1,13 @@
+test_all_endpoint_flags_and_adjacent_intervals (test_candidate.IntervalTests.test_all_endpoint_flags_and_adjacent_intervals) ... ok
+test_deterministic_online_replay (test_candidate.IntervalTests.test_deterministic_online_replay) ... ok
+test_invalid_batch_does_not_change_old_index (test_candidate.IntervalTests.test_invalid_batch_does_not_change_old_index) ... ok
+test_nested_intervals_and_repeated_endpoints (test_candidate.IntervalTests.test_nested_intervals_and_repeated_endpoints) ... ok
+test_shadow_reveal_sparse_rows_and_empty_shard (test_candidate.IntervalTests.test_shadow_reveal_sparse_rows_and_empty_shard) ... ok
+test_sparse_open_count_and_distant_cover (test_candidate.IntervalTests.test_sparse_open_count_and_distant_cover) ... ok
+test_split_merge_move_clear_and_reuse (test_candidate.IntervalTests.test_split_merge_move_clear_and_reuse) ... ok
+test_read (test_smoke.SmokeTest.test_read) ... ok
+
+----------------------------------------------------------------------
+Ran 8 tests in 0.033s
+
+OK

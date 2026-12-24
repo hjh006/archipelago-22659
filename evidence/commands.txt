@@ -1,0 +1,17 @@
+# At the project root. Original calibration ran once before thresholds were fixed.
+# python3 -B calibrate.py | tee evidence/calibration.txt
+# The lines below replay the acceptance runs. Redirected logs combine stdout and stderr.
+set -eu
+python3 -B -c 'import platform, sys; print(platform.system(), platform.release(), platform.machine()); print(platform.python_implementation(), sys.version); print("stdlib only")' > evidence/environment.txt 2>&1
+python3 -B -m unittest discover -s starter -v > evidence/starter.txt 2>&1
+python3 -B -m unittest discover -s solution -v > evidence/solution.txt 2>&1
+python3 -B -m unittest discover -s trial -v > evidence/trial.txt 2>&1
+python3 verify.py --all > evidence/verify.txt 2>&1
+python3 verify.py --all --trial trial > evidence/verify_trial.txt 2>&1
+cp report.json evidence/report.json
+python3 bench.py > evidence/bench.txt 2>&1
+cp bench_results.json evidence/bench_results.json
+python3 bench.py --trial trial > evidence/bench_trial.txt 2>&1
+cp bench_trial.json evidence/bench_trial.json
+python3 audit.py > evidence/audit.txt 2>&1
+python3 -B -m tests.gate_regression > evidence/gate_regression.txt 2>&1
