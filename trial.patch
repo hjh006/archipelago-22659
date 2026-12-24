@@ -1,0 +1,327 @@
+--- /dev/null
++++ trial/DESIGN.md
+@@ -0,0 +1,64 @@
++# 可更新的区间索引
++
++## 结构和更新
++
++按 ID 管理当前有效的 Span。每次非空更新在表完成整批验证后先删再加，
++按 lo 非降序排列所有存活片，并在 update 返回前建完中心区间树。同 ID
++迁移、拆分和合并都按最终集合重新定位。没有缓存查询结果或在首读时补建。
++验证失败的批次由 Table 拒绝，不会进入索引。约定为单线程，更新和读取互不穿插。
++
++在每个内部节点取中位起点 p，按下列互斥条件稳定分配。这里区间均为半开。
++
++- 左子树存 hi ≤ p 的片。非空性保证其 lo < p。
++- 右子树存 lo > p 的片。
++- 本节点保留 lo ≤ p < hi 的片，同时保存按 lo 升序和 hi 降序排列的两个引用列表。
++
++选出 p 的片一定留在本节点，两个子树各至多占一半，即使大量起点相同也不会失衡。
++至多 16 片的子问题保留为有序列表，减少对象分配。每个 ID 只有一个归属节点。
++
++空批直接返回 0。若删 d 片、新增 a 片，更新后活跃 n 片，非空批逻辑维护量为
++d + n。新增的 a 片已经包含在 n 中，替换算一次删除和一次新记录。排序、分区、
++树节点以及两份顺序引用都不另计。清空时只计删除量。实际更新时间由
++Table.rebuild_ns 独立记录，逻辑计数不代表耗时。
++
++## 查询的完整性
++
++对归一化的非空查询 [s, t)，判交条件是 lo < t 且 hi > s。
++
++1. t ≤ p 时，右子树不相交。中间片都满足 hi > s，按 lo 扫到首个 lo ≥ t 即停，继续查左边。
++2. s ≥ p 时，左子树不相交。中间片都满足 lo < t，按 hi 从大到小扫到首个 hi ≤ s 即停，继续查右边。
++3. s < p < t 时，中间片全中，两侧都查。叶子逐片判交，遇到 lo ≥ t 提前结束。
++
++每次只读一个中间列表，遍历也只访问每个到达的节点一次，故每个相交 ID 返回且仅返回一次。
++空片、被新版本遮盖的片和起点很远的长片都用同一规则。版本优先级、空字符串、删除标记和
++端点归一化仍由 Table 处理。移除新片后旧片可见，无需撤销任何行级预计算。
++
++## 成本与局限
++
++按一次比较为单位，字典增删按均摊计算。每层分区线性，各节点的中间集合不重叠，
++分别排序的总成本不超过 O(n log(n+1))。计入释放旧树，整批耗时为
++O(d + a + n log(n+1))，空批 O(1)。常驻空间 O(n)。
++建树时新旧树共存，递归路径上分区规模按几何级数递减，临时总空间（含旧树）
++为 O(n + d + 1)。仅保存端点和对象引用，不展开键域，大整数比较成本随位数变化。
++
++若命中 k 片，除两条边界路径外，访问的内部节点其中心都位于查询内，至少贡献一个 ID；
++一侧扫描每次至多多看一个不匹配的片。叶子大小有常数上界。
++因此候选选择为 O(log(n+1) + k + 1)，迭代深度优先遍历的栈为 O(log(n+1) + 1)。
++当查询很宽或许多区间同时覆盖一个键时，k 可达 n，必须打开全部命中片。
++每次小写都重建全树，频繁单片更新可能得不偿失。上述界限不含 Table 的行扫描和结果排序。
++
++## 回归验证
++
++在本目录用 Python 3.12 标准库执行以下命令。
++
++```sh
++python3 -B -m unittest -v test_candidate
++python3 -B -m unittest discover -v
++```
++
++测试用独立行模型按优先级从低到高写入或删除，直接按原始开闭标志过滤键，并用可能共享的
++首个整数逐片判交。每次比较有序行及打开 ID 的多重集合。固定案例覆盖相邻和空区间、
++同起点和同终点、包含、覆盖与恢复、超大有符号端点、整批失败、替换、清空和复用。
++固定种子的 50 批回放穿插短查和广查，逐批核计维护量。
++稀疏案例在 1,025 片中查询 [5000, 5001) 实测只打开 2 片，查询空隙只打开覆盖片，
++覆盖片迁走后该空隙打开 0 片。这是开片数断言，未测正式计时基准或内存峰值。
+--- starter/planner.py
++++ trial/planner.py
+@@ -1,26 +1,87 @@
+-"""Candidate selection only. The table owns values and version resolution."""
++"""An interval tree over shard metadata. Only Table resolves row versions."""
+ from __future__ import annotations
+ 
+-from typing import TYPE_CHECKING
++from operator import attrgetter
++from typing import TYPE_CHECKING, Iterator
+ 
+ if TYPE_CHECKING:
+     from table import Span
+ 
+ 
++# Keep short, contiguous runs as leaves to avoid a Python object per interval.
++_LEAF_SIZE = 16
++
++
++class _Branch:
++    """The pivot's intervals, sorted for entry from either side."""
++
++    __slots__ = ("pivot", "by_lo", "by_hi", "left", "right")
++
++    def __init__(self, spans: list[Span]) -> None:
++        pivot = self.pivot = spans[len(spans) // 2].lo
++        left, middle, right = [], [], []
++        for span in spans:  # Stable partition preserves increasing lo.
++            if span.hi <= pivot:
++                left.append(span)
++            elif span.lo > pivot:
++                right.append(span)
++            else:
++                middle.append(span)
++        self.by_lo = middle
++        self.by_hi = sorted(middle, key=attrgetter("hi"), reverse=True)
++        self.left = _build(left)
++        self.right = _build(right)
++
++
++def _build(spans: list[Span]) -> _Branch | list[Span]:
++    return spans if len(spans) <= _LEAF_SIZE else _Branch(spans)
++
++
+ class Planner:
+-    """Correct but expensive baseline: read all shards in every nonempty query."""
++    """Rebuild a balanced, centered interval tree after each nonempty batch."""
+ 
+     def __init__(self) -> None:
+         self._spans: dict[str, Span] = {}
++        self._root: _Branch | list[Span] = []
+ 
+     def update(self, removed: tuple[str, ...], added: tuple[Span, ...]) -> int:
+-        """Apply one batch. Return the number of span entries rebuilt or touched."""
++        """Count each removal and each live interval indexed, once per batch."""
++        if not removed and not added:
++            return 0
+         for sid in removed:
+             del self._spans[sid]
+         for span in added:
+             self._spans[span.sid] = span
+-        return len(removed) + len(added)
++        self._root = _build(sorted(self._spans.values(), key=attrgetter("lo")))
++        return len(removed) + len(self._spans)
+ 
+-    def overlap(self, start: int, stop: int):
+-        """Yield distinct candidate IDs for a nonempty half-open query."""
+-        return iter(self._spans)
++    def overlap(self, start: int, stop: int) -> Iterator[str]:
++        """Yield each intersecting ID once, pruning by both query endpoints."""
++        stack = [self._root]
++        while stack:
++            node = stack.pop()
++            if isinstance(node, list):
++                for span in node:
++                    if span.lo >= stop:
++                        break
++                    if start < span.hi:
++                        yield span.sid
++            elif stop <= node.pivot:
++                # Every middle span ends beyond the query.
++                for span in node.by_lo:
++                    if span.lo >= stop:
++                        break
++                    yield span.sid
++                stack.append(node.left)
++            elif start >= node.pivot:
++                # Every middle span begins at or before the query.
++                for span in node.by_hi:
++                    if span.hi <= start:
++                        break
++                    yield span.sid
++                stack.append(node.right)
++            else:
++                # The pivot itself is in the query and every middle span.
++                for span in node.by_lo:
++                    yield span.sid
++                stack.extend((node.left, node.right))
+--- /dev/null
++++ trial/test_candidate.py
+@@ -0,0 +1,159 @@
++"""Regression tests against a row-by-row model independent of the index."""
++from itertools import product
++from random import Random
++import unittest
++
++from table import Shard, Span, Table
++
++
++def shard(sid, lo, hi, rows=(), version=1):
++    return Shard(Span(sid, lo, hi), version, tuple(rows))
++
++
++def oracle(live, lo, hi, left, right):
++    """Use the original endpoint flags and select rows in precedence order."""
++    def selected(key):
++        return (key > lo or (left and key == lo)) and (
++            key < hi or (right and key == hi)
++        )
++
++    ids = set()
++    values = {}
++    for sid in sorted(live, key=lambda name: (live[name].version, name)):
++        item = live[sid]
++        # First integer possibly shared by this shard and the request.
++        first = max(item.span.lo, lo if left else lo + 1)
++        if first < item.span.hi and selected(first):
++            ids.add(sid)
++        for key, value in item.rows:
++            if selected(key):
++                if value is None:
++                    values.pop(key, None)
++                else:
++                    values[key] = value
++    return sorted(values.items()), ids
++
++
++class IntervalTests(unittest.TestCase):
++    def setUp(self):
++        self.table = Table()
++        self.live = {}
++
++    def apply(self, removed=(), added=()):
++        self.table.apply(removed, added)
++        for sid in removed:
++            del self.live[sid]
++        for item in added:
++            self.live[item.span.sid] = item
++        cost = len(removed) + len(self.live) if removed or added else 0
++        self.assertEqual(self.table.rebuild_entries, cost)
++
++    def check(self, lo, hi, left=True, right=False):
++        expected, ids = oracle(self.live, lo, hi, left, right)
++        rows = self.table.read(lo, hi, left, right)
++        self.assertEqual(rows, expected)
++        self.assertCountEqual(self.table.touched, ids)
++        return rows
++
++    def test_all_endpoint_flags_and_adjacent_intervals(self):
++        self.apply(added=[
++            shard(str(i), i, i + 1, [(i, str(i))]) for i in range(-40, 40)
++        ])
++        for lo, hi in [(-1, 0), (0, 0), (-21, -20), (20, 17), (-40, 40)]:
++            for left, right in product([False, True], repeat=2):
++                with self.subTest(bounds=(lo, hi, left, right)):
++                    self.check(lo, hi, left, right)
++
++    def test_shadow_reveal_sparse_rows_and_empty_shard(self):
++        self.apply(added=[
++            shard("old", -4, 9, [(2, "two"), (1, "one"), (0, "zero")], -2),
++            shard("a", 0, 3, [(0, "tie"), (1, "lower")], 3),
++            shard("z", 0, 3, [(1, None), (0, "")], 3),
++            shard("empty", 0, 3, version=99),
++        ])
++        self.assertEqual(self.check(0, 3), [(0, ""), (2, "two")])
++        self.apply(["z"])
++        self.assertEqual(self.check(1, 2, True, True), [(1, "lower"), (2, "two")])
++        self.apply(["a"])
++        self.assertEqual(self.check(1, 3), [(1, "one"), (2, "two")])
++
++    def test_split_merge_move_clear_and_reuse(self):
++        far = 1 << 200
++        self.apply(added=[shard("whole", -far, far, [(0, "before")])])
++        self.apply(["whole"], [
++            shard("left", -far, 0, [(-far, "first")]),
++            shard("right", 0, far, [(far - 1, "last")]),
++        ])
++        self.check(-far, far)
++        self.apply(["left", "right"], [shard("right", -10, 10, [(0, "merged")])])
++        self.assertEqual(self.check(0, 1), [(0, "merged")])
++        self.apply(["right"], [shard("right", far, far + 1, [(far, "moved")])])
++        self.apply()
++        self.check(-far, far)
++        self.check(far, far, True, True)
++        self.apply(["right"])
++        self.check(-far, far + 1)
++        self.apply(added=[shard("right", -1, 0, [(-1, "reused")])])
++        self.check(-1, 0)
++
++    def test_invalid_batch_does_not_change_old_index(self):
++        self.apply(added=[shard(str(i), i, i + 1, [(i, "old")]) for i in range(60)])
++        valid = shard("fresh", 8, 9)
++        for removed, added in [
++            (["0", "0"], []), (["missing"], []), (["0"], [valid, valid]),
++            (["0"], [valid, shard("1", -2, 2)]),
++            (["0"], [valid, shard("0", 1, 1)]),
++            (["0"], [valid, shard("0", -1, 1, [(1, "out")])]),
++            (["0"], [valid, shard("0", 0, 1, [(0, "a"), (0, None)])]),
++        ]:
++            with self.assertRaises(ValueError):
++                self.table.apply(removed, added)
++            self.check(-2, 65)
++            self.check(0, 1)
++
++    def test_nested_intervals_and_repeated_endpoints(self):
++        self.apply(added=[
++            shard(f"{side}{i}", lo, hi)
++            for i in range(1, 80)
++            for side, lo, hi in [("L", -i, 1), ("R", 0, i), ("N", -i, i)]
++        ])
++        for point in [-80, -79, -12, -1, 0, 1, 12, 78, 79]:
++            self.check(point, point + 1)
++        self.check(-90, 90)
++
++    def test_sparse_open_count_and_distant_cover(self):
++        far = 10**80
++        base = [shard(str(i), i * 5, i * 5 + 2) for i in range(1024)]
++        self.apply(added=base + [shard("cover", -far, far, [(5000, "hit")])])
++        self.assertEqual(self.check(5000, 5001), [(5000, "hit")])
++        self.assertEqual(len(self.table.touched), 2)
++        self.check(5002, 5005)
++        self.assertEqual(self.table.touched, ("cover",))
++        self.apply(["cover"], [shard("cover", -far, -far + 1)])
++        self.check(5002, 5005)
++        self.assertEqual(self.table.touched, ())
++
++    def test_deterministic_online_replay(self):
++        rng = Random(7219)
++        names = [f"item-{i}" for i in range(100)]
++        for turn in range(50):
++            removed = rng.sample(sorted(self.live), min(len(self.live), rng.randrange(9)))
++            free = sorted(set(names) - set(self.live) | set(removed))
++            added = []
++            count = 60 if turn == 0 else min(len(free), rng.randrange(9))
++            for sid in rng.sample(free, count):
++                lo = rng.randrange(-80, 80)
++                hi = lo + rng.randrange(1, 70)
++                keys = rng.sample(range(lo, hi), rng.randrange(min(hi - lo, 5) + 1))
++                rows = [(key, rng.choice([None, "", sid])) for key in keys]
++                added.append(shard(sid, lo, hi, rows, rng.randrange(-2, 3)))
++            self.apply(removed, added)
++            for _ in range(12):
++                start = rng.randrange(-90, 145)
++                self.check(start, start + rng.randrange(-2, 45),
++                           rng.choice([False, True]), rng.choice([False, True]))
++            self.check(-100, 160)
++
++
++if __name__ == "__main__":
++    unittest.main()
